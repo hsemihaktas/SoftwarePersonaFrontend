@@ -1,0 +1,25 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readStoredBoard } from '../src/utils/storage.js';
+import { validateBoard } from '../src/utils/validateBoard.js';
+import { seedData } from '../src/utils/seedData.js';
+import { calculateStats } from '../src/utils/stats.js';
+import { boardReducer as reduce, createInitialState } from '../src/utils/boardReducer.js';
+import { getInterviewStatus, getDaysInColumn } from '../src/utils/dates.js';
+const initial=()=>createInitialState(structuredClone(seedData));
+test('corrupt stored data blocks writes and preserves raw recovery data',()=>{const raw='{broken';const store={getItem:()=>raw};const result=readStoredBoard(store,'board',seedData,validateBoard);assert.equal(result.blocked,true);assert.equal(store.getItem(),raw);assert(result.error);});
+test('unavailable storage returns a usable board with a warning',()=>{const result=readStoredBoard({getItem(){throw Error('denied');}},'board',seedData,validateBoard);assert.equal(result.value,seedData);assert(result.blocked);});
+test('valid and absent storage can be saved',()=>{for(const value of [null,JSON.stringify(seedData)]){assert.equal(readStoredBoard({getItem:()=>value},'board',seedData,validateBoard).blocked,false);}});
+test('custom stage kind participates in all statistics and is undoable',()=>{
+ let s=reduce(initial(),{type:'ADD_COLUMN',title:'Özel teklif',options:{kind:'offer',wipLimit:1}});const id=s.board.columns.at(-1).id;
+ s=reduce(s,{type:'MOVE_CARD',cardId:'card-1',sourceColId:'col-1',targetColId:id});assert.equal(calculateStats(s.board).offered,2);
+ s=reduce(s,{type:'UPDATE_COLUMN',columnId:id,updates:{kind:'rejected',title:'Olumsuz',wipLimit:null}});assert.equal(calculateStats(s.board).active,5);assert.equal(calculateStats(s.board).offered,1);validateBoard(s.board);
+ assert.equal(calculateStats(reduce(s,{type:'UNDO'}).board).offered,2);
+});
+test('explicit kind overrides legacy default column identity',()=>{const b=structuredClone(seedData);b.columns[2].kind='active';assert.equal(calculateStats(b).offered,0);});
+test('priority percentages total 100 without changing counts',()=>{const s=calculateStats(seedData);assert.equal(s.priorityData.reduce((n,d)=>n+d.percent,0),100);assert.deepEqual(s.priorityData.map(d=>d.value),[3,2,2]);});
+test('real calendar dates and HTTP URLs required for import',()=>{for(const updates of [{interviewDate:'2026-02-30'},{link:'https://'},{link:'javascript:alert(1)'}]){const b=structuredClone(seedData);Object.assign(b.cards['card-1'],updates);assert.throws(()=>validateBoard(b));}});
+test('subtask changes invalidate redo and are undoable',()=>{let s=reduce(initial(),{type:'DELETE_CARD',cardId:'card-7'});s=reduce(s,{type:'UNDO'});s=reduce(s,{type:'TOGGLE_SUBTASK',cardId:'card-1',subtaskId:'st-1'});assert.equal(s.future.length,0);assert.equal(s.board.cards['card-1'].subtasks[0].done,false);assert.equal(reduce(s,{type:'UNDO'}).board.cards['card-1'].subtasks[0].done,true);});
+test('invalid interview dates do not get badges and future entry times are zero',()=>{assert.equal(getInterviewStatus('invalid'),null);assert.equal(getDaysInColumn('2099-01-01'),0);});
+test('today and three-day boundary use local calendar days',()=>{const date=n=>{const d=new Date();d.setDate(d.getDate()+n);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};assert.equal(getInterviewStatus(date(0)),'today');assert.equal(getInterviewStatus(date(-1)),'past');assert.equal(getInterviewStatus(date(3)),'soon');assert.equal(getInterviewStatus(date(4)),'future');});
+test('fractional average waiting time is not hidden as zero',()=>{const b=structuredClone(seedData);const d=new Date();d.setDate(d.getDate()-1);b.cards['card-1'].columnEnteredAt=d.toISOString();assert.equal(calculateStats(b).avgDaysData[0].days,0.3);});
